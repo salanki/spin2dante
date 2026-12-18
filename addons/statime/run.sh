@@ -1,6 +1,7 @@
 #!/usr/bin/with-contenv bashio
 set -euo pipefail
 
+PTP_VERSION="$(bashio::config 'ptp_version' 'PTPv1')"
 PTP_INTERFACE="$(bashio::config 'ptp_interface')"
 CLOCK_PATH="$(bashio::config 'clock_path')"
 LOG_LEVEL="$(bashio::config 'log_level')"
@@ -18,9 +19,18 @@ cp /etc/statime.toml.template /etc/statime.toml
 sed -i "s|loglevel = \"info\"|loglevel = \"${LOG_LEVEL}\"|" /etc/statime.toml
 sed -i "s|usrvclock-path = \"/shared/usrvclock\"|usrvclock-path = \"${CLOCK_PATH}\"|" /etc/statime.toml
 sed -i "s|interface = \"eth0\"|interface = \"${PTP_INTERFACE}\"|" /etc/statime.toml
+if [[ "$PTP_VERSION" == "PTPv2" ]]; then
+    sed -i -e '/^domain = 0/a slave-only = true' \
+        -e 's/^protocol-version = "PTPv1".*/protocol-version = "PTPv2"/' /etc/statime.toml
+    cat >> /etc/statime.toml <<EOF
+
+[observability]
+observation-path = "${CLOCK_PATH}.status"
+EOF
+fi
 mkdir -p "$(dirname "$CLOCK_PATH")"
 
-bashio::log.info "Starting statime"
+bashio::log.info "Starting statime with $PTP_VERSION"
 bashio::log.info "Interface: $PTP_INTERFACE"
 bashio::log.info "Clock path: $CLOCK_PATH"
 

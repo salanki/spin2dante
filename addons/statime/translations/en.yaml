@@ -1,4 +1,7 @@
 configuration:
+  ptp_version:
+    name: PTP version
+    description: Select PTPv1 or follow an existing PTPv2 grandmaster in domain 0.
   ptp_interface:
     name: PTP interface
     description: Network interface to use for PTP. Set to auto to detect the default route interface.

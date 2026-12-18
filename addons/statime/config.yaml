@@ -24,10 +24,12 @@ map:
 privileged:
   - SYS_TIME
 options:
+  ptp_version: "PTPv1"
   ptp_interface: "auto"
   clock_path: "/share/usrvclock"
   log_level: "info"
 schema:
+  ptp_version: list(PTPv1|PTPv2)
   ptp_interface: str
   clock_path: str
   log_level: list(trace|debug|info|warn|error)
