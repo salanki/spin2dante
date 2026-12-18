@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## sha-4a7d7d9 — 2026-12-18
 
 - Add optional per-bridge AES67 output with manual SDP, stereo L24 at
   48 kHz and 1 ms packets. Existing configurations keep Dante-only output.
