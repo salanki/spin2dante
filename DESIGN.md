@@ -34,7 +34,25 @@ Sendspin Server (Music Assistant)
    DANTE Receivers
 ```
 
-The bridge uses a fork of inferno_aoip (pinned to commit `5b1c9d1`) that adds `transmit_from_owned_buffer()` and `ReadPositionSnapshot`.
+The bridge uses a fork of inferno_aoip (pinned to commit `5b6a764`) that adds `transmit_from_owned_buffer()` and `ReadPositionSnapshot`.
+
+## Optional AES67 output
+
+The bridge registers a stereo L24 callback before starting the existing
+Inferno transmitter. The PTP loop schedules 48 frames every millisecond and
+reads channels 0 and 1 through the same ring, silence padding and sample
+conversion as Dante. This output occupies no Dante subscription slots.
+When enabled, its reads drive the shared read position and seqlock
+snapshot. This keeps a 32-frame Dante subscriber from publishing competing
+snapshots and allows the scheduler to start with only AES67 listeners.
+Dante-only configurations retain their existing read-position updates.
+
+The callback gets the first sample's wire timestamp, including Inferno's
+−24 sample clock offset at 48 kHz. It copies 288 PCM bytes into a
+preallocated RTP datagram and attempts one nonblocking send. A send error
+advances the sequence number and increments a counter for the bridge's
+metrics task. Clock jumps and catch-up stay in Inferno. The Sendspin
+scheduler, gain ramp and correction planner still run once per bridge.
 
 ## Two-Stage Queue
 
@@ -312,8 +330,9 @@ One bridge process per Sendspin stream. Each bridge needs unique `INFERNO_PROCES
 
 ## Inferno Fork
 
-[`github.com/salanki/inferno`](https://github.com/salanki/inferno/tree/spin2dante-owned-buffer), pinned to commit `5b1c9d1`:
+[`github.com/salanki/inferno`](https://github.com/salanki/inferno), pinned to commit `5b6a764`:
 
+- `set_stereo_l24_output()` — optional fixed 48-frame stereo output on the same PTP loop
 - `transmit_from_owned_buffer()` — creates owned ring buffers, returns `RBInput` handles
 - `ReadPositionSnapshot` — seqlock `(read_pos, monotonic_nanos, ref_instant)` for precise timing
 - `read_position: Arc<AtomicUsize>` — exposes TX consumer cursor

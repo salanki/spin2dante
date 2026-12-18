@@ -96,6 +96,35 @@ Each bridge entry contains:
 - `process_id`: Unique Inferno process ID on the host IP
 - `alt_port`: Unique Inferno base UDP port, spaced at least 10 apart from other bridges
 - `report_dante_subscriber`: (optional) When true, the bridge reports ExternalSource to Music Assistant when no DANTE receiver is subscribed, causing the player to leave its group. Default: false.
+- `aes67_group` (optional) enables continuous stereo AES67 multicast to a unique 239.x.x.x group on UDP 5004.
+- `aes67_gmid` (optional) supplies the PTPv2 domain 0 grandmaster ID for the receiver SDP.
+
+### Optional AES67 output
+
+Set both options on the desired bridge only. For example, add these lines
+to that bridge after choosing an unused group and checking the active
+grandmaster identity.
+
+```yaml
+aes67_group: "239.69.1.42"
+aes67_gmid: "01-23-45-67-89-AB-CD-EF"
+report_dante_subscriber: false
+```
+
+The app checks for duplicate groups and incomplete settings before starting
+any bridge. Keep `report_dante_subscriber` off because the continuous
+output drives the read position even in silence. Leave player ID, process
+ID, buffer, gain and drift settings unchanged. Statime and the receiver must
+follow the same PTPv2 domain 0 grandmaster.
+
+Stop any previous sender to that group before enabling the new output.
+Copy the SDP from the bridge startup log to a manual receiver session,
+including the new source IP. There is no SAP advertisement. Verify stereo
+L24/48000, 1 ms packets, clock lock and positive receive margin. A 10 ms
+receiver delay is a starting point. If the previous sender had a different
+SSRC, the receiver may need its session toggled off and on. Refresh the
+SDP if the grandmaster changes. To revert, remove both AES67 options and
+restart the app before restoring the previous sender and SDP.
 
 ### Sendspin URL
 
