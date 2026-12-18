@@ -5,6 +5,7 @@ RUN apk add --no-cache musl-dev pkgconfig alsa-lib-dev
 WORKDIR /build
 COPY Cargo.toml Cargo.lock* ./
 COPY src/ src/
+COPY vendor/usrvclock/ vendor/usrvclock/
 ENV RUSTFLAGS="-C target-feature=-crt-static"
 RUN cargo build --release 2>&1
 
