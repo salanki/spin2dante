@@ -32,6 +32,12 @@ configuration:
   bridges:
     name: Bridges
     description: List of Sendspin-to-DANTE bridge definitions.
+  aes67_group:
+    name: AES67 multicast group
+    description: Optional unique 239.x.x.x group for stereo L24 on UDP port 5004.
+  aes67_gmid:
+    name: AES67 grandmaster identity
+    description: PTPv2 domain 0 grandmaster ID in eight hyphen-separated hex octets.
   dante_latency:
     name: DANTE latency
     description: >-

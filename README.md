@@ -198,6 +198,9 @@ Each bridge instance is configured via CLI arguments and environment variables.
 | `--dante-latency` | 10 | DANTE transmit latency in milliseconds, advertised to receivers as their minimum playout buffer. Allowed values: `0.5`, `1`, `2`, `5`, `10`, `20`. |
 | `--volume-control` | none | Volume control mode: `none` (default, passthrough) or `bridge` (software gain applied inside the bridge). See [Volume Control](#volume-control) below. |
 | `--report-dante-subscriber` | false | Report DANTE receiver subscription state to the Sendspin server. When enabled, the bridge sends ExternalSource while no receiver is subscribed, causing Music Assistant to remove the player from its group. Once a receiver subscribes, it sends Synchronized so the player can rejoin. |
+| `--aes67-group` | off | Send a second output to a unique 239.x.x.x multicast group on UDP 5004. Requires `--aes67-gmid`. |
+| `--aes67-gmid` | unset | PTPv2 domain 0 grandmaster identity in the manual SDP. Requires `--aes67-group`. |
+| `--print-aes67-sdp` | false | Print the session description and exit before starting the device. |
 
 Bridges that should stay sample-aligned with each other should use the same
 `--buffer-ms` value.
@@ -211,6 +214,36 @@ For same-host deployments where Sendspin and `spin2dante` run on the same
 machine, values as low as `1ms` can work well because the bridge sees very
 little upstream jitter. For general deployments, especially when Sendspin is
 remote, `5ms` remains the recommended default.
+
+### Optional AES67 output
+
+Use a PTPv2 domain 0 clock shared with the receiver. Choose an unused
+multicast group and replace the example grandmaster ID with the active one.
+Generate the SDP on the bridge host with the same interface and arguments
+you plan to use for playback.
+
+```bash
+INFERNO_BIND_IP=eth1 spin2dante --url ws://127.0.0.1:8927/sendspin \
+  --name Studio --aes67-group 239.69.1.42 \
+  --aes67-gmid 01-23-45-67-89-AB-CD-EF --print-aes67-sdp > studio.sdp
+```
+
+Import the SDP manually on the receiver. Start the bridge with the same
+arguments, omitting `--print-aes67-sdp` and the redirection. It sends
+stereo L24 at 48 kHz (48 frames per 1 ms packet, RTP payload type 96,
+TTL 1, DSCP 34) from the Dante interface, including silence while idle.
+The receiver controls playout delay. Start with 10 ms. There is no SAP
+announcement or automatic grandmaster discovery. If the grandmaster changes,
+update the ID, restart the bridge and refresh the receiver SDP.
+
+Inferno reads the same ring after gain and drift correction for both
+outputs. The 48-frame output drives the read-position snapshot even with
+no Dante subscribers. Each RTP timestamp is the low 32 bits of the
+corresponding Dante wire sample time, including Inferno's clock offset.
+The SSRC stays stable for each group. UDP send failures are counted and
+reported outside the real-time loop. Disable `--report-dante-subscriber`
+on these bridges because a moving read position cannot identify a listener.
+Omit both AES67 settings to restore ordinary Dante operation.
 
 ### Clock Drift Correction
 

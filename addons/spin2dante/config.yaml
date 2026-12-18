@@ -75,3 +75,5 @@ schema:
       process_id: int(1,65535)
       alt_port: int(1024,65532)
       report_dante_subscriber: bool?
+      aes67_group: str?
+      aes67_gmid: str?

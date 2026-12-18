@@ -6,7 +6,7 @@ description = "Bridge from Sendspin audio streams to DANTE (Audio over IP) via i
 license = "GPL-3.0-or-later OR AGPL-3.0-or-later"
 
 [dependencies]
-inferno_aoip = { git = "https://github.com/salanki/inferno.git", rev = "5b1c9d1" }
+inferno_aoip = { git = "https://github.com/salanki/inferno.git", rev = "5b6a764f4d25c7293cf42801e55817537bbd1702" }
 sendspin = "0.2"
 tokio = { version = "1", features = ["full"] }
 clap = { version = "4", features = ["derive"] }
@@ -16,6 +16,8 @@ atomic = "0.6"
 parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+socket2 = "0.6"
+rand = "0.8"
 
 [profile.release]
 opt-level = 3
@@ -29,3 +31,5 @@ usrvclock = { path = "vendor/usrvclock" }
 [dev-dependencies]
 usrvclock = { path = "vendor/usrvclock" }
 tokio = { version = "1", features = ["test-util"] }
+futures-util = "0.3"
+tokio-tungstenite = "0.24"

@@ -2,6 +2,7 @@ use clap::Parser;
 use log::info;
 use std::env;
 
+mod aes67;
 mod bridge;
 mod gain;
 mod metrics;
@@ -158,6 +159,9 @@ struct Args {
     /// can rejoin. Disabled by default.
     #[arg(long, default_value_t = false)]
     report_dante_subscriber: bool,
+
+    #[command(flatten)]
+    aes67: aes67::Options,
 }
 
 fn main() {
@@ -192,6 +196,17 @@ async fn async_main() {
     env_logger::init_from_env(logenv);
 
     let args = Args::parse();
+
+    if args.aes67.print_sdp {
+        let settings = inferno_aoip::device_server::Settings::new(
+            &args.name,
+            &args.name.chars().take(14).collect::<String>(),
+            None,
+            &Default::default(),
+        );
+        print!("{}", args.aes67.sdp(&args.name, settings.self_info.ip_address));
+        return;
+    }
 
     let state_file = if args.volume_control == VolumeControlMode::Bridge {
         args.state_file.map(std::path::PathBuf::from)
@@ -241,7 +256,7 @@ async fn async_main() {
         args.report_dante_subscriber,
     );
 
-    if let Err(e) = bridge.run().await {
+    if let Err(e) = bridge.run(&args.aes67).await {
         log::error!("bridge error: {e}");
         std::process::exit(1);
     }

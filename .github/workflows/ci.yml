@@ -24,6 +24,13 @@ jobs:
       - name: Run analyzer tests
         run: make test-analyzer
 
+  test-aes67:
+    name: Test native AES67 on isolated loopback
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test-aes67
+
   build-binaries:
     name: Build ${{ matrix.artifact_name }} (${{ matrix.archive_suffix }})
     runs-on: ubuntu-latest

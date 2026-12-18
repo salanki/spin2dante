@@ -215,6 +215,7 @@ impl CorrectionState {
 // ─── Bridge ─────────────────────────────────────────────────────────
 
 pub struct SendspinBridge {
+    aes67_errors: Option<Arc<AtomicUsize>>,
     url: String,
     device_name: String,
     bridge_id: String,
@@ -377,6 +378,7 @@ impl SendspinBridge {
             state: BridgeState::Idle,
             rb_inputs: None,
             device_server: None,
+            aes67_errors: None,
             current_timestamp: Arc::new(AtomicUsize::new(usize::MAX)),
             read_position: Arc::new(AtomicUsize::new(usize::MAX)),
             read_position_snapshot: Arc::new(ReadPositionSnapshot::new()),
@@ -418,8 +420,11 @@ impl SendspinBridge {
         }
     }
 
-    pub async fn run(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        self.start_device().await;
+    pub async fn run(
+        &mut self,
+        aes67: &crate::aes67::Options,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.start_device(aes67).await?;
         loop {
             match self.run_session().await {
                 Ok(()) => {
@@ -436,7 +441,7 @@ impl SendspinBridge {
         }
     }
 
-    async fn start_device(&mut self) {
+    async fn start_device(&mut self, aes67: &crate::aes67::Options) -> std::io::Result<()> {
         let short_name = self.device_name.chars().take(14).collect::<String>();
         let mut config = std::collections::BTreeMap::new();
         config.insert("NAME".to_string(), self.device_name.clone());
@@ -493,8 +498,14 @@ impl SendspinBridge {
                  your DANTE-facing interface, and check the container has host networking."
             );
         }
+        let output = aes67.open(dante_ip, &self.device_name)?;
         let mut server = DeviceServer::start(settings).await;
         info!("DANTE device started, clock ready");
+
+        if let Some((callback, errors)) = output {
+            server.set_stereo_l24_output(callback)?;
+            self.aes67_errors = Some(errors);
+        }
 
         let (start_tx, start_rx) = oneshot::channel();
         self.current_timestamp
@@ -522,6 +533,7 @@ impl SendspinBridge {
         self.device_server = Some(server);
         self.write_pos = 0;
         self.state = BridgeState::Idle;
+        Ok(())
     }
 
     async fn run_session(&mut self) -> Result<(), Box<dyn std::error::Error>> {
@@ -1545,6 +1557,12 @@ impl SendspinBridge {
     }
 
     fn log_metrics(&mut self) {
+        if let Some(errors) = &self.aes67_errors {
+            let count = errors.swap(0, std::sync::atomic::Ordering::Relaxed);
+            if count != 0 {
+                warn!("AES67 send failures since last check: {count}");
+            }
+        }
         match self.state {
             BridgeState::Idle => {}
             BridgeState::WaitingForSubscriber => {

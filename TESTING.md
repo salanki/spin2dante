@@ -87,6 +87,41 @@ make test INFERNO_DIR=/path/to/inferno
 
 The Makefile handles building the bridge image, the inferno2pipe image (with submodule init), the Music Assistant helper workflow, and the docker-compose based test runs.
 
+## Native AES67
+
+Run `make test-aes67 INFERNO_DIR=../inferno-aes67` with the local
+Inferno checkout containing the pinned commit. Once the commit is
+available remotely, `make test-aes67` fetches it directly. The Docker
+runner compiles first, then runs the tests with networking disabled
+except for loopback. Cargo downloads and build products are cached under
+`$XDG_CACHE_HOME/spin2dante-aes67` (default `~/.cache/spin2dante-aes67`).
+
+`cargo test` checks CLI validation, SDP, stable SSRC, sequence and timestamp
+wrap, clock jumps, sample bytes and failed UDP sends. Run
+`bash tests/addon-aes67.sh` with Bash and jq to exercise the app launcher
+with stub processes. The Inferno fork also has a mixed-output test in
+`cargo test -p inferno_aoip --lib` that compares 32-frame Dante datagrams
+with the 48-frame callback, including missing samples and clock steps.
+
+For a local unpublished Inferno revision, use a sibling Git checkout at
+the pinned commit. This scopes Git's URL substitution to a single build.
+
+```bash
+CARGO_NET_GIT_FETCH_WITH_CLI=true GIT_CONFIG_COUNT=1 \
+  GIT_CONFIG_KEY_0="url.file://$(realpath ../inferno-aes67).insteadOf" \
+  GIT_CONFIG_VALUE_0=https://github.com/salanki/inferno.git cargo test
+cargo tree --offline -i usrvclock
+```
+
+Run `cargo test --offline --test aes67_loopback -- --ignored` inside an
+isolated Linux network namespace with loopback enabled and UDP 5004 free.
+The test starts the real binary, including Dante discovery and control
+listeners. CI runs it separately with network isolation. A synthetic
+usrvclock server and a Sendspin WebSocket peer exercise scheduled playback
+without a Dante subscription. The test checks 500 consecutive RTP packets,
+all 4,800 signed stereo frames in order and silence on both sides. Hardware
+clock lock, speaker output and multi-room sync require separate live tests.
+
 ## Audio Artifact Analyzer (`make test-analyzer`)
 
 `test/common/audio_artifact_analyzer.py` compares an interleaved signed-i32

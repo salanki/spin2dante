@@ -46,6 +46,7 @@ declare -A PROCESS_IDS=()
 declare -A ALT_PORTS=()
 declare -A BUFFER_VALUES=()
 declare -A LATENCY_VALUES=()
+declare -A AES67_GROUPS=()
 declare -a ALT_PORT_VALUES=()
 declare -a PIDS=()
 
@@ -55,6 +56,26 @@ for ((i = 0; i < BRIDGE_COUNT; i++)); do
     process_id="$(jq -r ".bridges[$i].process_id" "$OPTIONS_FILE")"
     alt_port="$(jq -r ".bridges[$i].alt_port" "$OPTIONS_FILE")"
     buffer_ms="$(jq -r ".bridges[$i].buffer_ms" "$OPTIONS_FILE")"
+
+    aes67_group="$(jq -r ".bridges[$i].aes67_group // empty" "$OPTIONS_FILE")"
+    aes67_gmid="$(jq -r ".bridges[$i].aes67_gmid // empty" "$OPTIONS_FILE")"
+    if [[ -n "$aes67_group" || -n "$aes67_gmid" ]]; then
+        # Validate every bridge before launching any transmitter.
+        octet='(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])'
+        if [[ ! "$aes67_group" =~ ^239([.]${octet}){3}$ || ! "$aes67_gmid" =~ ^([[:xdigit:]]{2}-){7}[[:xdigit:]]{2}$ ]]; then
+            bashio::log.fatal "Bridge $id needs both a valid 239.x.x.x aes67_group and aes67_gmid"
+            exit 1
+        fi
+        if [[ -n "${AES67_GROUPS[$aes67_group]:-}" ]]; then
+            bashio::log.fatal "Duplicate aes67_group: $aes67_group"
+            exit 1
+        fi
+        if [[ "$(jq -r ".bridges[$i].report_dante_subscriber // false" "$OPTIONS_FILE")" == "true" ]]; then
+            bashio::log.fatal "Bridge $id cannot report Dante subscribers with continuous AES67 output"
+            exit 1
+        fi
+        AES67_GROUPS[$aes67_group]="$id"
+    fi
 
     if [[ -n "${IDS[$id]:-}" ]]; then
         bashio::log.fatal "Duplicate bridge id: $id"
@@ -147,6 +168,11 @@ for ((i = 0; i < BRIDGE_COUNT; i++)); do
     report_dante_subscriber="$(jq -r ".bridges[$i].report_dante_subscriber // false" "$OPTIONS_FILE")"
 
     extra_args=()
+    aes67_group="$(jq -r ".bridges[$i].aes67_group // empty" "$OPTIONS_FILE")"
+    if [[ -n "$aes67_group" ]]; then
+        aes67_gmid="$(jq -r ".bridges[$i].aes67_gmid" "$OPTIONS_FILE")"
+        extra_args+=(--aes67-group "$aes67_group" --aes67-gmid "$aes67_gmid")
+    fi
     if [[ "$report_dante_subscriber" == "true" ]]; then
         extra_args+=(--report-dante-subscriber)
     fi

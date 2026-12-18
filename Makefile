@@ -2,11 +2,15 @@ INFERNO_DIR ?= ../inferno
 MUSIC_ASSISTANT_COMPOSE ?= test/music_assistant/docker-compose.yml
 MUSIC_ASSISTANT_DOCKER_CONFIG ?= /tmp/music-assistant-docker-config
 
-.PHONY: build test-analyzer test test-multi test-sync-verify test-drift test-resilience test-volume test-ma-interactive ma-up ma-down ma-logs clean
+.PHONY: build test-aes67 test-analyzer test test-multi test-sync-verify test-drift test-resilience test-volume test-ma-interactive ma-up ma-down ma-logs clean
 
 ## Build the bridge Docker image
 build:
 	docker build -t spin2dante .
+
+## Exercise the native AES67 bridge in isolation, optionally using a local fork
+test-aes67:
+	bash tests/aes67-docker.sh "$${INFERNO_DIR:-}"
 
 ## Run fast offline tests for timing-correction artifact detection
 test-analyzer:
