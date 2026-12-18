@@ -1,5 +1,13 @@
 # Changelog
 
+## sha-250c454 — 2026-12-18
+
+### Fixed
+- Running bridges now reconnect automatically after a Statime socket
+  replacement. After ten seconds without a valid calibration the bridge
+  warns and retries registration. The log also confirms the first clock
+  update and recovery. Existing settings and player identities are preserved.
+
 ## sha-9924688 — 2026-09-08
 
 ### Added
