@@ -21,3 +21,11 @@ serde_json = "1"
 opt-level = 3
 lto = true
 codegen-units = 1
+
+# Inferno pins usrvclock via a path dependency in its git tree.
+[patch."https://github.com/salanki/inferno.git"]
+usrvclock = { path = "vendor/usrvclock" }
+
+[dev-dependencies]
+usrvclock = { path = "vendor/usrvclock" }
+tokio = { version = "1", features = ["test-util"] }

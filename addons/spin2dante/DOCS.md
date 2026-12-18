@@ -307,3 +307,17 @@ DEBUG-level. Warnings and errors are never rate-limited.
 - Each configured bridge gets its own `TMPDIR` under `/share`, which matches Inferno's container requirements for `usrvclock`.
 - All bridges share the same PTP clock source, but they still need unique `process_id` and `alt_port` values.
 - `buffer_ms` is real playout delay. A bridge at `100ms` will play about `95ms` later than one at `5ms`.
+
+## Clock recovery
+
+Each bridge registers with the shared usrvclock socket. The first valid
+calibration logs `first clock update`. If valid updates stop for 10 seconds,
+the bridge logs `clock updates stale` and registers again, even if the socket
+path still exists. This allows for Statime's five-second clock adjustment
+guard. The bridge continues using its last calibration while it waits.
+A prolonged outage can still cause late packets.
+
+Look for `clock updates restored` after Statime recovers. Repeated stale
+warnings mean the bridge is still waiting. Check the configured clock path,
+Statime's lock and receiver late-packet counters. The bridge's startup
+`clock ready` message alone cannot confirm that updates are arriving.
