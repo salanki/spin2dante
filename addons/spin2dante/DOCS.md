@@ -1,20 +1,23 @@
 # spin2dante
 
-This add-on runs one or more `spin2dante` bridge processes and advertises each
-configured stream as its own DANTE transmitter on your local network.
+Send music from Music Assistant or another Sendspin source to **Dante and AES67**
+receivers. Each bridge appears as a separate player and a Dante transmitter.
+Enable [AES67 multicast](#optional-aes67-output) on any bridge to feed a stereo
+receiver directly. No Dante subscription is required for AES67. Both outputs
+share volume control and drift correction.
 
 ## Reference Deployment
 
 The add-on is used continuously in a residential whole-house audio deployment
 with approximately 20 independent stereo zones. Music Assistant, Statime, and
 spin2dante run as Home Assistant apps inside a Home Assistant OS virtual
-machine, with one bridge process per DANTE zone.
+machine, with one bridge process per audio zone.
 
 The reference deployment uses UniFi network infrastructure and DANTE-capable
 amplifiers and receivers from Blaze Audio, Origin Acoustics, and Wisdom Audio.
-All bridges share the same Sendspin timeline and DANTE PTP clock. Grouped
-playback is used across multiple DANTE zones and has also been tested in mixed
-Sonos/DANTE groups.
+One bridge also sends AES67 directly to a theater processor. Stereo
+playback through that processor has been verified. Inter-room sync
+between the processor and Dante zones has yet to be measured.
 
 ```text
 Home Assistant OS VM
@@ -22,12 +25,13 @@ Home Assistant OS VM
 │ Music Assistant                                 │
 │       │ Sendspin                                 │
 │       ▼                                          │
-│ spin2dante — one bridge process per DANTE zone  │
-│       │ DANTE + PTP via PCI-passthrough NIC      │
+│ spin2dante — one bridge process per audio zone  │
+│       │ Dante, AES67 and PTP via dedicated NIC  │
 └───────┼─────────────────────────────────────────┘
         ▼
-Main-rack UniFi switch
-├── Wisdom amplifier — elected PTP grandmaster
+UniFi audio network
+├── PTPv2 domain 0 grandmaster (switch)
+├── Theater processor — AES67 stereo input
 ├── DANTE receivers on the main rack
 └── UniFi inter-switch trunks
     ├── Downstream UniFi switch ── DANTE receivers
@@ -35,7 +39,7 @@ Main-rack UniFi switch
     └── Downstream UniFi switch ── additional zones
 ```
 
-DANTE audio and PTP remain on one Layer-2 DANTE network across the inter-switch
+Dante, AES67 and PTP share one Layer-2 audio network across the inter-switch
 trunks. This validates operation with receivers behind multiple switches, but
 does not imply that arbitrary multicast, QoS, VLAN, or switch configurations
 will work without appropriate setup.
@@ -46,8 +50,8 @@ NIC through PCI passthrough, reducing host-scheduler and virtualized-network
 variability. These are characteristics of the validated deployment, not strict
 requirements for the add-on.
 
-The Wisdom amplifier supplies the hardware PTP grandmaster. The Home Assistant
-VM follows it through Statime. Although the NIC is passed through directly, it
+Statime in the Home Assistant VM follows the network switch acting as
+the PTPv2 grandmaster. Although the NIC is passed through directly, it
 exposes no PTP hardware clock, so timestamping and transmit timing remain
 software-based. Every bridge in this deployment uses `dante_latency: 10`,
 providing reasonable packet-jitter and scheduling headroom for the VM-based
@@ -61,7 +65,7 @@ skew target below 2ms.
 
 ## Requirements
 
-- A DANTE-capable receiver on the same L2 network
+- A Dante or AES67 receiver on the same Layer 2 network
 - A PTP clock exported to `/share/usrvclock`
 - A Sendspin source URL for each bridge, for example Music Assistant's Sendspin output
 
@@ -69,10 +73,13 @@ skew target below 2ms.
 
 Use the companion `statime` add-on first. The intended setup is:
 
-1. Start the `statime` add-on first.
+1. For AES67, set `ptp_version: PTPv2` in Statime and use the same domain 0
+   grandmaster as the receiver. For a Dante PTPv1 network, keep the default.
+   Start the `statime` add-on.
 2. Confirm it creates `/share/usrvclock`.
 3. Configure one or more bridge entries in `spin2dante`.
-4. Start `spin2dante`.
+4. Start `spin2dante`. For Dante, subscribe with Dante Controller or
+   `netaudio`. For AES67, import the SDP from the startup log on the receiver.
 
 ## Options
 

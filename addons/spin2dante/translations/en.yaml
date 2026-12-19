@@ -11,7 +11,7 @@ configuration:
   dante_bind:
     name: DANTE bind
     description: >-
-      Interface name or IPv4 address to use for DANTE/mDNS traffic. Set to
+      Interface name or IPv4 address to use for Dante, AES67 and mDNS traffic. Set to
       auto to let Inferno choose the host's default local IPv4 address.
   drift_threshold_ms:
     name: Drift threshold
@@ -31,7 +31,7 @@ configuration:
       diagnostics remain available when log level is set to debug.
   bridges:
     name: Bridges
-    description: List of Sendspin-to-DANTE bridge definitions.
+    description: Sendspin players with Dante and optional AES67 multicast output.
   aes67_group:
     name: AES67 multicast group
     description: Optional unique 239.x.x.x group for stereo L24 on UDP port 5004.
