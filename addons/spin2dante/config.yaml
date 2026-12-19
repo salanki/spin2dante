@@ -2,7 +2,7 @@ name: "spin2dante"
 version: "sha-4a7d7d9"
 slug: spin2dante
 description: >-
-  Bit-perfect bridge of one or more Sendspin audio streams to Audinate DANTE channels.
+  Bridge Sendspin audio to Dante receivers and enable native AES67 multicast per zone.
 url: "https://github.com/salanki/spin2dante"
 stage: experimental
 startup: application

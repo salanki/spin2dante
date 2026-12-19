@@ -6,30 +6,29 @@
   <img alt="spin2dante logo" src="docs/assets/spin2dante-logo-light.png">
 </picture>
 
-> **Note**
-> This project is experimental. It has been validated with real DANTE hardware
-> running as a Home Assistant add-on, and with Music Assistant grouped playback
-> across Sonos and DANTE players — the tested setup remained audibly synchronized.
-> Use at your own risk.
+Stream [Sendspin](https://www.sendspin-audio.com/) audio from
+[Music Assistant](https://www.music-assistant.io/) to **Dante and AES67**
+receivers. Each zone appears as one Music Assistant player and one Dante
+transmitter. Enable native AES67 multicast per zone, even if no Dante
+receiver subscribes.
 
-Bridge [Sendspin](https://www.sendspin-audio.com/) audio streams to [DANTE](https://www.getdante.com/) network audio receivers.
-
-The primary use case is connecting DANTE-compatible audio devices (amplifiers, receivers, DSPs) to music streamers — in particular [Music Assistant](https://www.music-assistant.io/). Each bridge instance appears as a Sendspin player in Music Assistant and as a DANTE transmitter on the network. You subscribe your DANTE receivers to the bridge's output channels using Dante Controller or `netaudio`. This gives you synchronized multi-room group playback across DANTE zones, controlled from Music Assistant.
-
-spin2dante is a pure protocol bridge. Audio flows directly from the Sendspin WebSocket stream into DANTE network packets — it does **not** pass through the host's audio subsystem (no ALSA, PulseAudio, or PipeWire involved). PCM samples are transported losslessly in userspace except for logged single-frame repeats or drops when measured Sendspin/PTP clock drift requires correction.
-
+```text
+Music Assistant ── Sendspin ──► spin2dante ──┬── Dante ──► Dante receivers
+                                             └── AES67 ──► AES67 receivers (optional)
 ```
-Music Assistant
-      │ Sendspin (WebSocket)
-      ▼
-┌──────────┐
-│spin2dante│ ← one instance per zone
-│  bridge  │
-└────┬─────┘
-     │ DANTE (unicast/multicast UDP)
-     ▼
-DANTE Receivers (amplifiers, receivers, etc.)
-```
+
+- **Dante** — Subscribe to the left and right channels with
+  [Dante Controller or netaudio](#routing-audio-to-dante-receivers).
+- **AES67** — Use a shared PTPv2 domain 0 clock and import the bridge's
+  SDP on the receiver. See [Home Assistant setup](addons/spin2dante/DOCS.md#optional-aes67-output)
+  or [command-line setup](#optional-aes67-output).
+
+Both outputs use the same PCM samples after volume control and clock
+drift correction. Audio stays in userspace and bypasses ALSA, PulseAudio
+and PipeWire.
+
+> **Experimental.** Use at your own risk. The synchronization measurements
+> below cover Dante playback. Receiver buffering and DSP can add delay.
 
 ### Key capabilities
 
@@ -43,13 +42,13 @@ DANTE Receivers (amplifiers, receivers, etc.)
 spin2dante is used continuously in a residential whole-house audio system with
 approximately 20 independent stereo zones. Music Assistant, Statime, and
 spin2dante run as Home Assistant apps inside a Home Assistant OS virtual
-machine, with one spin2dante bridge process per DANTE zone.
+machine, with one spin2dante bridge process per audio zone.
 
 The deployment uses UniFi network infrastructure and feeds DANTE-capable
 amplifiers and receivers from Blaze Audio, Origin Acoustics, and Wisdom Audio.
-All bridges share the same Sendspin timeline and DANTE PTP clock. Grouped
-playback is used across multiple DANTE zones and has also been tested in mixed
-Sonos/DANTE groups.
+One bridge also sends AES67 directly to a theater processor. Stereo
+playback through that processor has been verified. Inter-room sync
+between the processor and Dante zones has yet to be measured.
 
 ```text
 Home Assistant OS VM
@@ -57,12 +56,13 @@ Home Assistant OS VM
 │ Music Assistant                                 │
 │       │ Sendspin                                 │
 │       ▼                                          │
-│ spin2dante — one bridge process per DANTE zone  │
-│       │ DANTE + PTP via PCI-passthrough NIC      │
+│ spin2dante — one bridge process per audio zone  │
+│       │ Dante, AES67 and PTP via dedicated NIC  │
 └───────┼─────────────────────────────────────────┘
         ▼
-Main-rack UniFi switch
-├── Wisdom amplifier — elected PTP grandmaster
+UniFi audio network
+├── PTPv2 domain 0 grandmaster (switch)
+├── Theater processor — AES67 stereo input
 ├── DANTE receivers on the main rack
 └── UniFi inter-switch trunks
     ├── Downstream UniFi switch ── DANTE receivers
@@ -70,7 +70,7 @@ Main-rack UniFi switch
     └── Downstream UniFi switch ── additional zones
 ```
 
-DANTE audio and PTP remain on one Layer-2 DANTE network across the inter-switch
+Dante, AES67 and PTP share one Layer-2 audio network across the inter-switch
 trunks. This validates operation with receivers behind multiple switches, but
 does not imply that arbitrary multicast, QoS, VLAN, or switch configurations
 will work without appropriate setup.
@@ -81,8 +81,8 @@ NIC through PCI passthrough, reducing host-scheduler and virtualized-network
 variability. These are characteristics of the validated deployment, not strict
 requirements for spin2dante.
 
-The Wisdom amplifier supplies the hardware PTP grandmaster. The Home Assistant
-VM follows it through Statime. Although the NIC is passed through directly, it
+Statime in the Home Assistant VM follows the network switch acting as
+the PTPv2 grandmaster. Although the NIC is passed through directly, it
 exposes no PTP hardware clock, so timestamping and transmit timing remain
 software-based. Every bridge in this deployment uses `dante_latency=10ms`,
 providing reasonable packet-jitter and scheduling headroom for the VM-based
@@ -105,7 +105,8 @@ spin2dante supports two deployment models:
 
 Both options require:
 
-- **DANTE audio devices** on the network (see [clock master](#clock-master-ptp) below)
+- **A Dante or AES67 receiver** on the audio network
+- **A shared [PTP clock](#clock-master-ptp)** for the bridge and receivers
 - **A Sendspin source** — typically [Music Assistant](https://www.music-assistant.io/) with the Sendspin provider enabled
 
 ### Option 1: Install in Home Assistant
@@ -115,7 +116,7 @@ This repository includes Home Assistant add-ons for both `statime` and
 
 ### Add the repository
 
-Open the add add-on repository dialog in your Home Assistant instance:
+Open the add-on repository dialog in your Home Assistant instance:
 
 [![Open your Home Assistant instance and add this add-on repository.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fsalanki%2Fspin2dante)
 
@@ -141,15 +142,25 @@ If the button does not work, add the repository manually:
 
 - Start `statime` first.
 - Start `spin2dante` after the clock is available.
-- Then subscribe your DANTE receivers to the `spin2dante` transmitters using Dante Controller or `netaudio`.
+- For Dante, subscribe with Dante Controller or `netaudio`. For AES67, import
+  the SDP from the add-on startup log into a manual receiver session.
 
 ### Clock Master (PTP)
 
 DANTE uses PTP (Precision Time Protocol) to synchronize audio clocks across all devices on the network. One device must act as the **PTP clock master** (leader).
 
-**PTPv1 (default — standard DANTE):** Statime runs as a PTPv1 **follower only**. An existing DANTE device on the network must be the clock master. This is the typical setup when you have DANTE amplifiers, receivers, or other hardware on the LAN — they provide the master clock.
+**PTPv1 for Dante.** By default Statime follows an existing Dante clock
+leader on the network, such as an amplifier or receiver.
 
-**PTPv2 (AES67 networks or no DANTE hardware):** If you have no standard DANTE hardware, you can use PTPv2 mode with two Statime instances: one as **master** (clock reference) and one as **follower** (exports usrvclock for inferno). Only PTP followers export clock overlays — masters don't adjust their clock and never trigger the export callback. See `statime/statime-ptpv2-master.toml` and `statime/statime-ptpv2-follower.toml` for configs. Note that PTPv2 interoperability with DANTE devices requires those devices to have AES67 enabled.
+**PTPv2 for AES67.** Set `ptp_version: PTPv2` in the Home Assistant Statime
+add-on. Statime and the receiver must follow the same domain 0 grandmaster.
+For a mixed system, verify that your Dante devices support the same PTPv2
+clock and enable AES67 on them as needed.
+
+If your Linux deployment has no grandmaster, run separate Statime
+[master](statime/statime-ptpv2-master.toml) and
+[follower](statime/statime-ptpv2-follower.toml) instances. Only the follower
+exports the clock that spin2dante uses.
 
 See the [Inferno clocking documentation](https://gitlab.com/lumifaza/inferno#clocking-options) for details.
 
@@ -157,7 +168,7 @@ See the [Inferno clocking documentation](https://gitlab.com/lumifaza/inferno#clo
 
 For Docker Compose deployment you need:
 
-- **Linux host** with a network interface on the same LAN as the DANTE devices
+- **Linux host** with a network interface on the same LAN as the audio receivers
 - **Docker** with Docker Compose
 
 ## Quick Start
@@ -299,16 +310,17 @@ These are passed through to [inferno_aoip](https://gitlab.com/lumifaza/inferno):
 
 A production deployment consists of:
 
-1. **Statime** — PTP clock daemon, syncs with the DANTE network's PTP master and exports a synchronized clock via the [usrvclock](https://gitlab.com/lumifaza/usrvclock) protocol
-2. **One bridge per zone** — each connects to a Sendspin source and transmits as a DANTE device
+1. **Statime** — PTP clock daemon, follows the audio network's PTP grandmaster and exports a synchronized clock via the [usrvclock](https://gitlab.com/lumifaza/usrvclock) protocol
+2. **One bridge per zone** — each connects to a Sendspin source and transmits Dante and optionally AES67
 
 All containers run with host networking. Statime needs host networking for accurate PTP timestamps on the real NIC. Bridges need it for DANTE multicast and mDNS device discovery.
 
 ### Prerequisites
 
-- At least one DANTE device on the network acting as **PTP clock master** (leader). Statime runs as a PTPv1 follower — it does not act as clock master. Without an existing DANTE PTP leader on the network, clocking will not work.
-- The host must be on the same LAN as the DANTE devices (multicast must reach them).
-- Identify your DANTE-facing network interface (e.g., `enp1s0`).
+- The default Compose setup expects a Dante PTPv1 leader. For AES67,
+  configure Statime as a [PTPv2 follower](#clock-master-ptp) in domain 0.
+- Connect the host and receivers to the same multicast-capable audio LAN.
+- Identify the audio network interface (for example, `enp1s0`).
 
 ### docker-compose.yml
 
@@ -500,7 +512,7 @@ During PTP clock warmup, the buffer line shows:
 
 | Symptom | Cause | Fix |
 |---------|-------|-----|
-| `clock unavailable, can't transmit` | Statime not running, not synced, or no PTP master on network | Check `docker compose logs statime`. Ensure DANTE hardware is on the network as PTP master. |
+| `clock unavailable, can't transmit` | Statime not running, not synced, or no PTP master on network | Check `docker compose logs statime`. Check the PTP leader and version. AES67 requires PTPv2 domain 0. |
 | `no active DANTE subscriber` | No DANTE receiver subscribed to this bridge | Use Dante Controller or `netaudio subscription add` to route channels |
 | `rejecting stream: codec 'flac'` | Sendspin source sending FLAC (not yet supported) | Configure source to send PCM. Bridge supports PCM 16/24-bit only. |
 | `rejecting stream: sample rate` | Source not at 48kHz | Configure source for 48kHz output |
