@@ -27,13 +27,10 @@ Both outputs use the same PCM samples after volume control and clock
 drift correction. Audio stays in userspace and bypasses ALSA, PulseAudio
 and PipeWire.
 
-> **Experimental.** Use at your own risk. The synchronization measurements
-> below cover Dante playback. Receiver buffering and DSP can add delay.
-
 ### Key capabilities
 
 - **Unlimited zones** — run one bridge per zone, each appears as a separate DANTE transmitter and Music Assistant player. Tested with up to 16 simultaneous stereo pairs.
-- **Tight cross-bridge sync** — controlled tests measured the initial anchor-mapping spread at 1-16 samples (0.02-0.33ms). During long-running playback, independent drift-correction schedules can temporarily increase pairwise skew; the operational target is under 2ms.
+- **Dante bridge synchronization** — In controlled tests, the initial timing spread across bridges was 1–16 samples (0.02–0.33 ms). During longer sessions, independent drift corrections can temporarily increase the spread. The target is under 2 ms between bridges. Receiver buffering and DSP can add delay.
 - **Cross-ecosystem sync with Sonos** — validated with Music Assistant grouped playback spanning Sonos and DANTE players simultaneously; the tested setup remained audibly synchronized.
 - **Measured PCM integrity** — the E2E harness captures DANTE output, aligns it against a deterministic reference, verifies sample-level exact runs and match ratio, and attributes any declared single-frame timing corrections separately from corruption.
 
