@@ -51,6 +51,14 @@ def main():
     with open(CAPTURE_PATH, "rb") as capture_file:
         capture = capture_file.read()
 
+    # inferno2pipe continues recording silence after stream/end while the
+    # validator waits for the final counters. The deterministic stereo signal
+    # has no silent frames. Keep the entire last i32 pair and all interior gaps.
+    frame_bytes = 2 * 4
+    last_byte = len(capture.rstrip(b"\0"))
+    active_end = (last_byte + frame_bytes - 1) // frame_bytes * frame_bytes
+    capture = capture[:active_end]
+
     result = analyze_artifacts(
         reference,
         capture,

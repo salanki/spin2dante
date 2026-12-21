@@ -260,6 +260,11 @@ The deterministic test settings are:
 | `--max-correction-samples-per-tick` | `12` |
 | Capture interval | `35 s` |
 
+The drift test enables bridge volume at unity. Its source waits for scheduled
+PCM to play before sending `stream/end`, which clears the ring. The validator
+excludes trailing idle silence recorded while waiting for final counters.
+Every gap inside the signal remains in the analysis.
+
 The correction-specific gate requires observed single-frame duplicates, no
 wrong-direction corrections, no multi-frame duplicate/drop/insertion event,
 and no 12-frame zero gap associated with the old anchor shift. The analyzer
@@ -568,7 +573,12 @@ The test harness uses explicit `INFERNO_DEVICE_ID` values (not `PROCESS_ID`/`ALT
 
 ## Sync Verification Test (`docker-compose.sync-verify.yml`)
 
-The most authoritative measurement of cross-bridge DANTE output alignment. Routes 2 bridges to the **same** 4-channel i2pipe receiver: Bridge1's stereo pair on RX channels 01-02, Bridge2's on channels 03-04. Bridge2 starts 5 seconds after Bridge1 to validate sync across different join times. Comparing channel 01 vs channel 03 within the single capture file eliminates all capture-side timing artifacts (subscription timing differences, file-read races, separate receiver clocks).
+The test routes two bridges to one four-channel i2pipe receiver. The first
+uses bridge volume at 100% and feeds channels 1–2. The second starts five
+seconds later in passthrough mode and feeds channels 3–4. The test source
+pins Sendspin CLI 7.5.0 for the `client/hello` handshake used by sendspin-rs
+0.2. Rejecting silent captures prevents a failed handshake from passing the
+sample comparison.
 
 ### What it measures
 
