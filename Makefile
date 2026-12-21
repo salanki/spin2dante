@@ -64,7 +64,7 @@ test-resilience: build
 ## Volume control E2E test (verify gain at 50% reduces amplitude)
 test-volume: build inferno2pipe
 	cd test && docker compose -f docker-compose.volume.yml down --remove-orphans 2>/dev/null; \
-	docker compose -f docker-compose.volume.yml up --build --abort-on-container-exit validator; \
+	docker compose -f docker-compose.volume.yml up --build --abort-on-container-exit --exit-code-from validator validator; \
 	result=$$?; \
 	docker compose -f docker-compose.volume.yml down --remove-orphans; \
 	exit $$result

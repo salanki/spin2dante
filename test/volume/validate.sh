@@ -36,43 +36,23 @@ if netaudio subscription add --tx "01@${bridge_full}" --rx "01@i2pipe" 2>/dev/nu
     bridge_name="$bridge_full"
 else
     bridge_name="$bridge_short"
-    netaudio subscription add --tx "01@${bridge_name}" --rx "01@i2pipe" || echo "Sub 1 failed"
+    netaudio subscription add --tx "01@${bridge_name}" --rx "01@i2pipe"
 fi
-netaudio subscription add --tx "02@${bridge_name}" --rx "02@i2pipe" || echo "Sub 2 failed"
+netaudio subscription add --tx "02@${bridge_name}" --rx "02@i2pipe"
 echo "Subscriptions created."
 
 echo ""
-echo "Waiting 45s for audio capture (15s full vol + volume change + 25s reduced vol)..."
-sleep 45
-
-echo ""
-echo "=== Checking bridge logs ==="
-if [ -f /shared/bridge.log ]; then
-    if grep -q "bridge volume set to" /shared/bridge.log; then
-        echo "  PASS: bridge received volume command"
-        grep "bridge volume" /shared/bridge.log
-    else
-        echo "  FAIL: no volume command in bridge logs"
-        tail -20 /shared/bridge.log
+echo "Starting scheduled tone after subscription"
+: > /shared/start_audio
+waited=0
+while [ ! -f /shared/volume.json ]; do
+    if [ "$waited" -ge 20 ]; then
+        echo "FAIL: timed out waiting for the volume test source"
         exit 1
     fi
-else
-    echo "  WARNING: bridge log not available"
-fi
+    sleep 1
+    waited=$((waited + 1))
+done
 
-echo ""
-echo "=== Checking capture ==="
-if [ ! -f /shared/capture.raw ]; then
-    echo "  FAIL: no capture file"
-    exit 1
-fi
-echo "  Capture size: $(wc -c < /shared/capture.raw) bytes"
-
-echo ""
-echo "=== Amplitude analysis ==="
+grep "bridge volume set to" /shared/bridge.log
 python3 /validate.py
-result=$?
-
-echo ""
-echo "=== Volume control test complete ==="
-exit $result
