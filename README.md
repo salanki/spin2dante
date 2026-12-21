@@ -199,6 +199,7 @@ Each bridge instance is configured via CLI arguments and environment variables.
 | `--url` / `-u` | (required) | Sendspin server WebSocket URL |
 | `--name` / `-n` | "Sendspin Bridge" | DANTE device name visible on the network |
 | `--buffer-ms` | 5 | Playout buffer / latency in milliseconds. Larger values improve jitter tolerance, but they also add the same amount of audio delay. |
+| `--server-buffer-ms` | 500 | Sendspin audio send-ahead limit in milliseconds (50–20000). Larger values allow more headroom for server stalls and use more memory. Bridge volume changes can still affect buffered audio. |
 | `--drift-threshold-ms` | 5 | Drift threshold in milliseconds before gradual single-frame correction begins. |
 | `--drift-check-interval-ms` | 1000 | How often to sample drift between the Sendspin and PTP timelines. |
 | `--max-correction-samples-per-tick` | 48 | Maximum single-frame repeat/drop budget per drift-check interval. `0` disables drift correction. |
@@ -280,7 +281,7 @@ By default, spin2dante applies no gain processing — it advertises no volume or
 When `--volume-control=bridge` is enabled:
 - The bridge advertises volume and mute support to Music Assistant
 - MA shows the normal volume slider and mute toggle
-- Volume/mute commands are applied as software gain to the decoded audio stream before writing into the DANTE TX ring
+- The bridge applies volume and mute as it sends each Dante or AES67 packet. Changes reach audio already in the buffer.
 
 **100% volume is bit-perfect.** At full volume with mute off, the gain path is a true no-op — no float math, no sample modification, no rounding. The bridge preserves identical output to `--volume-control=none`. (The guarantee applies at steady state: during the 20 ms ramp after a volume/mute transition, samples are scaled; once the ramp settles at 100% the no-op path re-engages.)
 

@@ -1,6 +1,10 @@
-use inferno_aoip::device_server::Sample;
+use std::sync::{atomic::Ordering, Arc};
+
+use atomic::Atomic;
+use inferno_aoip::device_server::{Sample, TxSampleProcessor};
 
 use crate::bridge::SAMPLE_RATE;
+use crate::state::VolumeState;
 
 const RAMP_DURATION_MS: u32 = 20;
 
@@ -23,7 +27,7 @@ const TAPER_KNEE: f32 = 0.1;
 /// This intentionally replaces `GainControl::gain()`'s `(volume/100)^1.5`
 /// perceptual curve, which compressed the audible range into 0-50% and left
 /// 50-100% spanning only ~9 dB.
-pub(crate) fn volume_to_gain(volume: u8, muted: bool) -> f32 {
+fn volume_to_gain(volume: u8, muted: bool) -> f32 {
     if muted {
         return 0.0;
     }
@@ -38,184 +42,112 @@ pub(crate) fn volume_to_gain(volume: u8, muted: bool) -> f32 {
     }
 }
 
-/// Per-frame gain ramp for i32 samples, avoiding clicks on volume changes.
-///
-/// Mirrors sendspin's `GainRamp` algorithm but adapted for per-channel
-/// `Vec<Sample>` (i32) instead of interleaved f32 buffers.
-pub(crate) struct BridgeGainRamp {
-    ramp_duration_frames: u32,
-    current_gain: f32,
-    ramp_frames_remaining: u32,
-    ramp_step: f32,
-    last_target: f32,
+/// The control task owns player state, persistence and the dB conversion.
+/// Publish a single effective gain so TX never has to combine two updates.
+pub(crate) struct BridgeVolume {
+    state: VolumeState,
+    target: Arc<Atomic<f32>>,
 }
 
-impl BridgeGainRamp {
-    pub(crate) fn new() -> Self {
-        Self::with_gain(1.0)
-    }
-
-    pub(crate) fn with_gain(gain: f32) -> Self {
+impl BridgeVolume {
+    pub(crate) fn new(state: VolumeState) -> Self {
+        let gain = volume_to_gain(state.volume, state.muted);
         Self {
-            ramp_duration_frames: SAMPLE_RATE * RAMP_DURATION_MS / 1000,
-            current_gain: gain,
-            ramp_frames_remaining: 0,
-            ramp_step: 0.0,
-            last_target: gain,
+            state,
+            target: Arc::new(Atomic::new(gain)),
         }
     }
 
-    /// Apply gain with per-frame ramping to per-channel sample buffers.
-    ///
-    /// At unity gain with no active ramp, returns immediately (bit-perfect).
-    pub(crate) fn apply(
-        &mut self,
-        channel_samples: &mut [Vec<Sample>],
-        frames: usize,
-        target: f32,
-    ) {
-        if frames == 0 || channel_samples.is_empty() {
-            return;
-        }
-
-        self.update_target(target);
-
-        if self.ramp_frames_remaining == 0 && self.current_gain == 1.0 {
-            return;
-        }
-
-        let ramp_frames = (self.ramp_frames_remaining as usize).min(frames);
-
-        // Ramp region: per-frame gain stepping.
-        for frame in 0..ramp_frames {
-            self.current_gain += self.ramp_step;
-            self.ramp_frames_remaining -= 1;
-            if self.ramp_frames_remaining == 0 {
-                self.current_gain = target;
-            }
-            apply_gain_to_frame(channel_samples, frame, self.current_gain);
-        }
-        if ramp_frames > 0 && self.ramp_frames_remaining > 0 {
-            self.current_gain = self.current_gain.clamp(0.0, 1.0);
-        }
-
-        // Steady-state region: constant gain.
-        let gain = self.current_gain;
-        if gain == 1.0 {
-            return;
-        }
-        apply_gain_to_range(channel_samples, ramp_frames, frames, gain);
+    pub(crate) fn state(&self) -> &VolumeState {
+        &self.state
     }
 
-    /// Apply gain to a sub-range `[start..start+len]` of each channel.
-    pub(crate) fn apply_range(
-        &mut self,
-        channel_samples: &mut [Vec<Sample>],
-        start: usize,
-        len: usize,
-        target: f32,
-    ) {
-        if len == 0 || channel_samples.is_empty() {
-            return;
-        }
-
-        self.update_target(target);
-
-        if self.ramp_frames_remaining == 0 && self.current_gain == 1.0 {
-            return;
-        }
-
-        let ramp_frames = (self.ramp_frames_remaining as usize).min(len);
-
-        for i in 0..ramp_frames {
-            self.current_gain += self.ramp_step;
-            self.ramp_frames_remaining -= 1;
-            if self.ramp_frames_remaining == 0 {
-                self.current_gain = target;
-            }
-            apply_gain_to_frame(channel_samples, start + i, self.current_gain);
-        }
-        if ramp_frames > 0 && self.ramp_frames_remaining > 0 {
-            self.current_gain = self.current_gain.clamp(0.0, 1.0);
-        }
-
-        let gain = self.current_gain;
-        if gain == 1.0 {
-            return;
-        }
-        apply_gain_to_range(channel_samples, start + ramp_frames, start + len, gain);
+    pub(crate) fn set(&mut self, volume: u8, muted: bool) {
+        self.state = VolumeState {
+            volume: volume.min(100),
+            muted,
+        };
+        self.target
+            .store(volume_to_gain(volume, muted), Ordering::Relaxed);
     }
 
-    /// Advance ramp state without touching samples (for trimmed/stale chunks).
-    pub(crate) fn advance(&mut self, frames: usize, target: f32) {
-        if frames == 0 {
-            return;
-        }
-
-        self.update_target(target);
-
-        let advance = u32::try_from(frames)
-            .unwrap_or(u32::MAX)
-            .min(self.ramp_frames_remaining);
-        if advance > 0 {
-            self.current_gain += self.ramp_step * advance as f32;
-            self.ramp_frames_remaining -= advance;
-            if self.ramp_frames_remaining == 0 {
-                self.current_gain = target;
-            } else {
-                self.current_gain = self.current_gain.clamp(0.0, 1.0);
-            }
-        }
-    }
-
-    /// Snap to current target, clearing any in-progress ramp.
-    /// Called on stream transitions to avoid carrying stale ramp state.
-    pub(crate) fn reset_to_current(&mut self) {
-        self.current_gain = self.last_target;
-        self.ramp_frames_remaining = 0;
-        self.ramp_step = 0.0;
-    }
-
-    fn update_target(&mut self, target: f32) {
-        if !target.is_finite() {
-            return;
-        }
-        if target.to_bits() != self.last_target.to_bits() {
-            if self.ramp_duration_frames == 0 {
-                self.current_gain = target;
-            } else {
-                self.ramp_frames_remaining = self.ramp_duration_frames;
-                self.ramp_step = (target - self.current_gain) / self.ramp_duration_frames as f32;
-            }
-            self.last_target = target;
-        }
+    pub(crate) fn processor(&self) -> TxSampleProcessor {
+        let target = self.target.clone();
+        let mut gain = TxGain::new(target.load(Ordering::Relaxed));
+        Box::new(move |start, _channel, samples| {
+            gain.apply(start, samples, target.load(Ordering::Relaxed));
+        })
     }
 }
 
-fn apply_gain_to_frame(channel_samples: &mut [Vec<Sample>], frame: usize, gain: f32) {
-    if gain == 0.0 {
-        for ch in channel_samples.iter_mut() {
-            ch[frame] = 0;
-        }
-    } else {
-        let g = gain as f64;
-        for ch in channel_samples.iter_mut() {
-            ch[frame] = (ch[frame] as f64 * g) as Sample;
-        }
-    }
+const RAMP_FRAMES: usize = (SAMPLE_RATE * RAMP_DURATION_MS / 1000) as usize;
+// A flow may trail the current tick by up to 20 ms (960 frames), while
+// another has already packed up to 256 frames ahead. Retain both ranges.
+const HISTORY: usize = 2048;
+
+/// All channels and subscribers share one gain per absolute sample position.
+/// Only the first reader of a new position advances the ramp. Subsequent
+/// readers can overlap a packet, read it again, or use another packet size.
+struct TxGain {
+    history: [f32; HISTORY],
+    next: Option<usize>,
+    current: f32,
+    target: f32,
+    step: f32,
+    remaining: usize,
 }
 
-fn apply_gain_to_range(channel_samples: &mut [Vec<Sample>], from: usize, to: usize, gain: f32) {
-    if gain == 0.0 {
-        for ch in channel_samples.iter_mut() {
-            ch[from..to].fill(0);
+impl TxGain {
+    fn new(gain: f32) -> Self {
+        Self {
+            history: [gain; HISTORY],
+            next: None,
+            current: gain,
+            target: gain,
+            step: 0.0,
+            remaining: 0,
         }
-    } else {
-        let g = gain as f64;
-        for ch in channel_samples.iter_mut() {
-            for s in ch[from..to].iter_mut() {
-                *s = (*s as f64 * g) as Sample;
+    }
+
+    fn apply(&mut self, start: usize, samples: &mut [Sample], target: f32) {
+        let next = self.next.unwrap_or(start);
+        let end = start.wrapping_add(samples.len());
+        let ahead = end.wrapping_sub(next) as isize;
+        let behind = next.wrapping_sub(start) as isize;
+        if self.next.is_none() || ahead > HISTORY as isize || behind > HISTORY as isize {
+            // The first subscriber or a clock discontinuity starts at the
+            // latest level. Never leak old unmuted audio after an idle gap.
+            *self = Self::new(target);
+            self.next = Some(end);
+        } else if ahead > 0 {
+            self.extend(next, ahead as usize, target);
+            self.next = Some(end);
+        }
+
+        for (i, sample) in samples.iter_mut().enumerate() {
+            let gain = self.history[start.wrapping_add(i) % HISTORY];
+            if gain != 1.0 {
+                *sample = (f64::from(*sample) * f64::from(gain)) as Sample;
             }
+        }
+    }
+
+    fn extend(&mut self, start: usize, frames: usize, target: f32) {
+        if target != self.target {
+            self.target = target;
+            self.step = (target - self.current) / RAMP_FRAMES as f32;
+            self.remaining = RAMP_FRAMES;
+        }
+        for offset in 0..frames {
+            if self.remaining > 0 {
+                self.remaining -= 1;
+                self.current = if self.remaining == 0 {
+                    self.target
+                } else {
+                    self.current + self.step
+                };
+            }
+            self.history[start.wrapping_add(offset) % HISTORY] = self.current;
         }
     }
 }
@@ -224,210 +156,115 @@ fn apply_gain_to_range(channel_samples: &mut [Vec<Sample>], from: usize, to: usi
 mod tests {
     use super::*;
 
-    fn stereo(left: &[Sample], right: &[Sample]) -> Vec<Vec<Sample>> {
-        vec![left.to_vec(), right.to_vec()]
+    #[test]
+    fn restored_volume_and_mute_apply_from_the_first_sample() {
+        let mut volume = BridgeVolume::new(VolumeState {
+            volume: 50,
+            muted: false,
+        });
+        let mut process = volume.processor();
+        let mut samples = [10_000, -10_000];
+        process(0, 0, &mut samples);
+        assert_eq!(samples, [1000, -1000]);
+        let mut waiting = volume.processor();
+        volume.set(100, true);
+        waiting(0, 0, &mut samples);
+        assert_eq!(samples, [0; 2]);
     }
 
     #[test]
-    fn unity_gain_leaves_samples_unchanged() {
-        let mut ramp = BridgeGainRamp::new();
-        let original_l = vec![1000, -2000, 3000, -4000];
-        let original_r = vec![5000, -6000, 7000, -8000];
-        let mut samples = stereo(&original_l, &original_r);
-
-        ramp.apply(&mut samples, 4, 1.0);
-
-        assert_eq!(samples[0], original_l);
-        assert_eq!(samples[1], original_r);
+    fn full_volume_preserves_every_bit_even_after_a_ramp() {
+        let input = [i32::MIN, i32::MAX, -1, 0, 1, 0x7fff_ff01];
+        let mut samples = input;
+        let mut gain = TxGain::new(1.0);
+        gain.apply(0, &mut samples, 1.0);
+        assert_eq!(samples, input);
+        gain.apply(samples.len(), &mut [1; RAMP_FRAMES], 0.0);
+        gain.apply(samples.len() + RAMP_FRAMES, &mut [1; RAMP_FRAMES], 1.0);
+        gain.apply(samples.len() + RAMP_FRAMES * 2, &mut samples, 1.0);
+        assert_eq!(samples, input);
     }
 
     #[test]
-    fn half_gain_scales_samples() {
-        let mut ramp = BridgeGainRamp::new();
-        // Set gain to 0.5 and complete the ramp
-        let mut warmup = vec![vec![0; ramp.ramp_duration_frames as usize]; 2];
-        ramp.apply(&mut warmup, ramp.ramp_duration_frames as usize, 0.5);
-
-        let mut samples = stereo(&[10000, -20000], &[30000, -40000]);
-        ramp.apply(&mut samples, 2, 0.5);
-
-        assert_eq!(samples[0], vec![5000, -10000]);
-        assert_eq!(samples[1], vec![15000, -20000]);
+    fn mute_and_unmute_reach_exact_endpoints_in_twenty_ms() {
+        let mut volume = BridgeVolume::new(VolumeState::default());
+        let mut process = volume.processor();
+        process(usize::MAX, 0, &mut [1]);
+        let mut down = [1_000_000; 960];
+        volume.set(100, true);
+        process(0, 0, &mut down);
+        assert!(down[0] < 1_000_000);
+        assert!(down.windows(2).all(|pair| pair[0] > pair[1]));
+        assert_eq!(down[959], 0);
+        volume.set(50, true);
+        let mut silent = [i32::MAX; 48];
+        process(960, 0, &mut silent);
+        assert_eq!(silent, [0; 48]);
+        volume.set(50, false);
+        let mut up = [1_000_000; 960];
+        process(1008, 0, &mut up);
+        assert!(up.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(up[959], 100_000);
     }
 
     #[test]
-    fn zero_gain_zeroes_all_samples() {
-        let mut ramp = BridgeGainRamp::new();
-        // Complete ramp to zero
-        let frames = ramp.ramp_duration_frames as usize;
-        let mut warmup = vec![vec![1; frames]; 2];
-        ramp.apply(&mut warmup, frames, 0.0);
-
-        let mut samples = stereo(&[12345, -67890], &[11111, -22222]);
-        ramp.apply(&mut samples, 2, 0.0);
-
-        assert_eq!(samples[0], vec![0, 0]);
-        assert_eq!(samples[1], vec![0, 0]);
+    fn retarget_mid_ramp_keeps_the_current_level() {
+        let mut gain = TxGain::new(1.0);
+        gain.apply(usize::MAX, &mut [1], 1.0);
+        let mut down = [1_000_000; 480];
+        gain.apply(0, &mut down, 0.0);
+        let mut up = [1_000_000; 960];
+        gain.apply(480, &mut up, 1.0);
+        assert!((down[479] - 500_000).abs() < 100);
+        assert!((1..600).contains(&(up[0] - down[479])));
+        assert_eq!(up[959], 1_000_000);
     }
 
     #[test]
-    fn ramp_is_monotonic_decreasing() {
-        let mut ramp = BridgeGainRamp::new();
-        let frames = ramp.ramp_duration_frames as usize;
-        let val = 1_000_000i32;
-        let mut samples = vec![vec![val; frames]; 1];
-
-        ramp.apply(&mut samples, frames, 0.0);
-
-        // Each successive frame should be <= the previous (decreasing gain)
-        for i in 1..frames {
-            assert!(
-                samples[0][i] <= samples[0][i - 1],
-                "non-monotonic at frame {i}: {} > {}",
-                samples[0][i],
-                samples[0][i - 1]
-            );
-        }
-        // Last frame should be exactly 0 (target reached)
-        assert_eq!(samples[0][frames - 1], 0);
+    fn overlapping_flows_share_gain_even_across_clock_wrap_and_mid_packet_commands() {
+        let mut volume = BridgeVolume::new(VolumeState::default());
+        let mut process = volume.processor();
+        let start = usize::MAX - 23;
+        process(start - 1, 0, &mut [1]);
+        volume.set(100, true);
+        let mut aes = [1_000_000; 96];
+        let mut dante = aes;
+        let mut right = aes;
+        process(start, 0, &mut aes[..48]);
+        volume.set(100, false);
+        process(start, 1, &mut right[..48]);
+        process(start, 0, &mut dante[..32]);
+        process(start.wrapping_add(32), 0, &mut dante[32..64]);
+        process(start.wrapping_add(48), 0, &mut aes[48..]);
+        process(start.wrapping_add(48), 1, &mut right[48..]);
+        process(start.wrapping_add(64), 0, &mut dante[64..]);
+        assert_eq!(aes, right);
+        assert_eq!(aes, dante);
+        assert!(aes[47] < aes[46] && aes[47] < aes[48]);
+        // A later subscriber can still read the same ramp after TX has advanced.
+        process(start.wrapping_add(960), 0, &mut [1; 256]);
+        let mut late = [1_000_000; 96];
+        process(start, 0, &mut late);
+        assert_eq!(late, aes);
     }
 
     #[test]
-    fn ramp_is_monotonic_increasing() {
-        let mut ramp = BridgeGainRamp::new();
-        // Start at gain 0
-        let frames = ramp.ramp_duration_frames as usize;
-        let mut warmup = vec![vec![0; frames]; 1];
-        ramp.apply(&mut warmup, frames, 0.0);
-
-        let val = 1_000_000i32;
-        let mut samples = vec![vec![val; frames]; 1];
-        ramp.apply(&mut samples, frames, 1.0);
-
-        for i in 1..frames {
-            assert!(
-                samples[0][i] >= samples[0][i - 1],
-                "non-monotonic at frame {i}: {} < {}",
-                samples[0][i],
-                samples[0][i - 1]
-            );
-        }
-        assert_eq!(samples[0][frames - 1], val);
-    }
-
-    #[test]
-    fn ramp_reaches_target_exactly() {
-        let mut ramp = BridgeGainRamp::new();
-        let frames = ramp.ramp_duration_frames as usize;
-        let mut samples = vec![vec![100_000; frames]; 1];
-
-        ramp.apply(&mut samples, frames, 0.5);
-
-        assert!(
-            (ramp.current_gain - 0.5).abs() < f32::EPSILON,
-            "current_gain={}, expected 0.5",
-            ramp.current_gain
-        );
-    }
-
-    #[test]
-    fn advance_matches_apply_state() {
-        let mut ramp_apply = BridgeGainRamp::new();
-        let mut ramp_advance = BridgeGainRamp::new();
-
-        let frames = ramp_apply.ramp_duration_frames as usize;
-        let mut buf = vec![vec![1000; frames]; 2];
-        ramp_apply.apply(&mut buf, frames, 0.0);
-
-        ramp_advance.advance(frames, 0.0);
-
-        assert!(
-            (ramp_apply.current_gain - ramp_advance.current_gain).abs() < f32::EPSILON,
-            "apply={}, advance={}",
-            ramp_apply.current_gain,
-            ramp_advance.current_gain
-        );
-        assert_eq!(
-            ramp_apply.ramp_frames_remaining,
-            ramp_advance.ramp_frames_remaining
-        );
-    }
-
-    #[test]
-    fn trimmed_advance_then_apply() {
-        // Simulate trimmed write: advance past 10 frames, then apply to remaining 10
-        let mut ramp_full = BridgeGainRamp::new();
-        let mut ramp_split = BridgeGainRamp::new();
-
-        let val = 1_000_000i32;
-        let frames = 20usize;
-
-        // Full apply to 20 frames
-        let mut full_samples = vec![vec![val; frames]; 1];
-        ramp_full.apply(&mut full_samples, frames, 0.5);
-
-        // Split: advance 10, then apply_range to [10..20]
-        ramp_split.advance(10, 0.5);
-        let mut split_samples = vec![vec![val; frames]; 1];
-        ramp_split.apply_range(&mut split_samples, 10, 10, 0.5);
-
-        // Frames 10-19 should match between full and split
-        assert_eq!(
-            full_samples[0][10..20],
-            split_samples[0][10..20],
-            "trimmed advance+apply produced different samples than full apply"
-        );
-        assert!((ramp_full.current_gain - ramp_split.current_gain).abs() < f32::EPSILON,);
-    }
-
-    #[test]
-    fn reset_to_current_clears_ramp() {
-        let mut ramp = BridgeGainRamp::new();
-        // Start a ramp toward 0.5
-        let mut samples = vec![vec![1000; 5]; 1];
-        ramp.apply(&mut samples, 5, 0.5);
-        assert!(ramp.ramp_frames_remaining > 0);
-
-        ramp.reset_to_current();
-        assert_eq!(ramp.ramp_frames_remaining, 0);
-        assert!((ramp.current_gain - 0.5).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn empty_input_is_noop() {
-        let mut ramp = BridgeGainRamp::new();
-        let gain_before = ramp.current_gain;
-        ramp.apply(&mut [], 0, 0.5);
-        assert_eq!(ramp.current_gain, gain_before);
-    }
-
-    #[test]
-    fn apply_range_matches_apply_offset() {
-        let mut ramp_a = BridgeGainRamp::new();
-        let mut ramp_b = BridgeGainRamp::new();
-
-        let val = 500_000i32;
-        let total = 30usize;
-        let start = 10;
-        let len = 20;
-
-        // Method A: apply to first 30 frames
-        let mut buf_a = vec![vec![val; total]; 1];
-        ramp_a.apply(&mut buf_a, total, 0.3);
-
-        // Method B: advance 10, apply_range [10..30]
-        ramp_b.advance(start, 0.3);
-        let mut buf_b = vec![vec![val; total]; 1];
-        ramp_b.apply_range(&mut buf_b, start, len, 0.3);
-
-        assert_eq!(buf_a[0][start..total], buf_b[0][start..total]);
+    fn discontinuities_discard_stale_gain_and_bound_the_work() {
+        let mut gain = TxGain::new(1.0);
+        let mut samples = [1; 48];
+        gain.apply(0, &mut samples, 1.0);
+        gain.apply(1_000_000_000, &mut samples, 0.0);
+        assert_eq!(samples, [0; 48]);
+        samples.fill(1);
+        gain.apply(0, &mut samples, 0.0);
+        assert_eq!(samples, [0; 48]);
     }
 
     // ─── volume_to_gain taper ───────────────────────────────────────
 
     #[test]
     fn taper_full_volume_is_exact_unity() {
-        // Must be exactly 1.0 so BridgeGainRamp's bit-perfect fast path engages.
+        // Must be exactly 1.0 so the bit-perfect fast path engages.
         assert_eq!(volume_to_gain(100, false).to_bits(), 1.0f32.to_bits());
     }
 

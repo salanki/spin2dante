@@ -6,7 +6,7 @@ description = "Bridge from Sendspin audio streams to DANTE (Audio over IP) via i
 license = "GPL-3.0-or-later OR AGPL-3.0-or-later"
 
 [dependencies]
-inferno_aoip = { git = "https://github.com/salanki/inferno.git", rev = "5b6a764f4d25c7293cf42801e55817537bbd1702" }
+inferno_aoip = { git = "https://github.com/salanki/inferno.git", rev = "67c9064ac1942836c5f374ac0f8563529c4c8cc0" }
 sendspin = "0.2"
 tokio = { version = "1", features = ["full"] }
 clap = { version = "4", features = ["derive"] }

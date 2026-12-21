@@ -98,6 +98,7 @@ Each bridge entry contains:
 - `name`: DANTE device name to advertise
 - `url`: Sendspin WebSocket URL
 - `buffer_ms`: Playout buffer / latency in milliseconds. Larger values improve jitter tolerance, but they also delay audio by that amount.
+- `server_buffer_ms` sets how far ahead Music Assistant can send audio (50–20000 ms, default 500 ms). A bridge can override the global setting. More headroom uses more memory. Volume changes still apply to buffered samples.
 - `dante_latency`: DANTE transmit latency in milliseconds, advertised to receivers as their minimum playout buffer. Allowed values: `0.5`, `1`, `2`, `5`, `10`, `20`. Default: `10`.
 - `volume_control`: Volume control mode — `none` (default, passthrough) or `bridge` (software gain). See [Volume Control](#volume-control) below.
 - `process_id`: Unique Inferno process ID on the host IP
@@ -226,7 +227,7 @@ a fallback. Set `volume_control: bridge` on the bridge entry.
 
 When enabled:
 - Music Assistant shows a volume slider and mute toggle for that player
-- Volume and mute commands are applied as software gain inside the bridge
+- The bridge applies volume and mute as it sends Dante and AES67 packets, including audio that was already buffered when the command arrived
 - At 100% volume with mute off, audio is bit-perfect (true no-op)
 - Volume changes use a smooth 20ms ramp to prevent clicks
 

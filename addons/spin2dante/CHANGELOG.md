@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Apply bridge volume and mute at transmission for Dante and AES67. The
+  20 ms ramp now reaches audio already in the buffer. The default
+  `server_buffer_ms` remains 500 ms.
+
 ## sha-4a7d7d9 — 2026-12-18
 
 - Add optional per-bridge AES67 output with manual SDP, stereo L24 at
