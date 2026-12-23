@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## sha-3b84157 — 2026-12-23
 
 - Apply bridge volume and mute at transmission for Dante and AES67. The
   20 ms ramp now reaches audio already in the buffer. The default
