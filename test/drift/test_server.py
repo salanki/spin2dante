@@ -189,6 +189,10 @@ async def handle_client(websocket, pcm, stream_done):
                 await asyncio.sleep(delay)
 
         print(f"[server] sent {frames_sent} frames", flush=True)
+        # stream/end clears queued PCM immediately. Let every scheduled
+        # correction reach the receiver before asking for final counters.
+        end_us = first_timestamp_us + frames_sent * 1_000_000 // SAMPLE_RATE
+        await asyncio.sleep(max(0, end_us - clock.now_us()) / 1_000_000 + 0.05)
         await send(text_message("stream/end"))
         stream_done.set()
         await asyncio.sleep(5)

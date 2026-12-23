@@ -40,7 +40,7 @@ test-multi: build inferno2pipe
 ## Sync verification (2 bridges → 1 shared 4-channel receiver, bit-perfect comparison)
 test-sync-verify: build inferno2pipe
 	cd test && docker compose -f docker-compose.sync-verify.yml down --remove-orphans 2>/dev/null; \
-	docker compose -f docker-compose.sync-verify.yml up --build --abort-on-container-exit control; \
+	docker compose -f docker-compose.sync-verify.yml up --build --abort-on-container-exit --exit-code-from control control; \
 	result=$$?; \
 	docker compose -f docker-compose.sync-verify.yml down --remove-orphans; \
 	exit $$result
@@ -64,7 +64,7 @@ test-resilience: build
 ## Volume control E2E test (verify gain at 50% reduces amplitude)
 test-volume: build inferno2pipe
 	cd test && docker compose -f docker-compose.volume.yml down --remove-orphans 2>/dev/null; \
-	docker compose -f docker-compose.volume.yml up --build --abort-on-container-exit validator; \
+	docker compose -f docker-compose.volume.yml up --build --abort-on-container-exit --exit-code-from validator validator; \
 	result=$$?; \
 	docker compose -f docker-compose.volume.yml down --remove-orphans; \
 	exit $$result

@@ -17,10 +17,10 @@ use sendspin::protocol::messages::{
     PlayerV1Support,
 };
 use sendspin::sync::clock::ClockSync;
-use sendspin::{GainControl, ProtocolClientBuilder};
+use sendspin::ProtocolClientBuilder;
 use tokio::sync::oneshot;
 
-use crate::gain::{volume_to_gain, BridgeGainRamp};
+use crate::gain::BridgeVolume;
 use crate::metrics::BufferMetrics;
 use crate::VolumeControlMode;
 
@@ -45,14 +45,6 @@ fn wrapsub(a: usize, b: usize) -> isize {
 
 fn ms_to_samples(ms: u32) -> usize {
     (SAMPLE_RATE as usize * ms as usize) / 1000
-}
-
-/// Gain target for the ramp, computed from the raw volume/mute state with
-/// spin2dante's own linear-in-dB taper rather than `GainControl::gain()`'s
-/// `(volume/100)^1.5` curve (see `gain::volume_to_gain`). `GainControl`
-/// remains the source of truth for the volume number and mute flag.
-fn gain_target(gc: &GainControl) -> f32 {
-    volume_to_gain(gc.volume(), gc.is_muted())
 }
 
 fn micros_to_samples(delta_us: i64) -> isize {
@@ -294,8 +286,7 @@ pub struct SendspinBridge {
     // process-lifetime counters above, this resets whenever the anchor resets.
     anchor_correction_frames: i64,
     // Volume control
-    gain_control: Option<GainControl>,
-    gain_ramp: BridgeGainRamp,
+    volume: Option<BridgeVolume>,
     // DANTE subscriber state reporting
     report_dante_subscriber: bool,
     sender: Option<WsSender>,
@@ -341,17 +332,15 @@ impl SendspinBridge {
         // absorbs jitter) plus one ring horizon. This bounds RAM by duration
         // rather than by a fixed chunk count, which is data-dependent.
         let max_pending_frames = ms_to_samples(server_buffer_ms) * 2 + ring_buffer_size;
-        let (gain_control, gain_ramp) = if volume_control == VolumeControlMode::Bridge {
+        let volume = if volume_control == VolumeControlMode::Bridge {
             let vs = state_file
                 .as_ref()
                 .map(|p| crate::state::load(p))
                 .unwrap_or_default();
             info!("initial volume: {}%, muted: {}", vs.volume, vs.muted);
-            let gc = GainControl::new(vs.volume, vs.muted);
-            let ramp = BridgeGainRamp::with_gain(gain_target(&gc));
-            (Some(gc), ramp)
+            Some(BridgeVolume::new(vs))
         } else {
-            (None, BridgeGainRamp::new())
+            None
         };
         Self {
             url,
@@ -408,8 +397,7 @@ impl SendspinBridge {
             stream_seq: 0,
             stream_start_us: None,
             anchor_correction_frames: 0,
-            gain_control,
-            gain_ramp,
+            volume,
             report_dante_subscriber,
             sender: None,
             has_subscriber: false,
@@ -502,6 +490,9 @@ impl SendspinBridge {
         let mut server = DeviceServer::start(settings).await;
         info!("DANTE device started, clock ready");
 
+        if let Some(volume) = &self.volume {
+            server.set_tx_sample_processor(volume.processor())?;
+        }
         if let Some((callback, errors)) = output {
             server.set_stereo_l24_output(callback)?;
             self.aes67_errors = Some(errors);
@@ -581,7 +572,7 @@ impl SendspinBridge {
                     },
                 ],
                 buffer_capacity,
-                supported_commands: if self.gain_control.is_some() {
+                supported_commands: if self.volume.is_some() {
                     vec!["volume".to_string(), "mute".to_string()]
                 } else {
                     vec![]
@@ -763,27 +754,26 @@ impl SendspinBridge {
                 self.clear_and_rebuffer();
             }
             Message::ServerCommand(cmd) => {
-                if let (Some(gc), Some(player_cmd)) = (self.gain_control.clone(), cmd.player) {
-                    match player_cmd.command {
-                        PlayerCommandType::Volume => {
-                            if let Some(vol) = player_cmd.volume {
-                                gc.set_volume(vol);
-                                self.save_volume_state(&gc);
-                                self.queue_player_state();
-                                info!("bridge volume set to {}", vol);
-                            }
-                        }
-                        PlayerCommandType::Mute => {
-                            if let Some(muted) = player_cmd.mute {
-                                gc.set_mute(muted);
-                                self.save_volume_state(&gc);
-                                self.queue_player_state();
-                                info!("bridge mute set to {}", muted);
-                            }
-                        }
-                        _ => {}
+                let (Some(control), Some(player)) = (&mut self.volume, cmd.player) else {
+                    return;
+                };
+                let state = control.state();
+                match (player.command, player.volume, player.mute) {
+                    (PlayerCommandType::Volume, Some(volume), _) => {
+                        control.set(volume, state.muted);
+                        info!("bridge volume set to {}", volume);
                     }
+                    (PlayerCommandType::Mute, _, Some(muted)) => {
+                        control.set(state.volume, muted);
+                        info!("bridge mute set to {}", muted);
+                    }
+                    _ => return,
                 }
+                if let Some(path) = &self.state_file {
+                    let state = control.state();
+                    crate::state::save(path, state.volume, state.muted);
+                }
+                self.queue_player_state();
             }
             _ => {
                 debug!("unhandled message type");
@@ -865,7 +855,6 @@ impl SendspinBridge {
         // Preserve the INFO cadence across a rebuffer. The warning describing
         // the fault is immediate; repeated scheduler resets must not restore
         // five-second INFO volume. Track changes preserve the cadence too.
-        self.gain_ramp.reset_to_current();
     }
 
     fn count_rebuffer_if_running_anchored(&mut self) {
@@ -1035,22 +1024,16 @@ impl SendspinBridge {
         self.pending_sync_state = Some(state);
     }
 
-    fn save_volume_state(&self, gc: &GainControl) {
-        if let Some(ref path) = self.state_file {
-            crate::state::save(path, gc.volume(), gc.is_muted());
-        }
-    }
-
     fn queue_player_state(&mut self) {
-        if self.gain_control.is_some() {
+        if self.volume.is_some() {
             self.pending_player_state = true;
         }
     }
 
     fn current_player_state(&self) -> Option<PlayerState> {
-        self.gain_control.as_ref().map(|gc| PlayerState {
-            volume: Some(gc.volume()),
-            muted: Some(gc.is_muted()),
+        self.volume.as_ref().map(|control| PlayerState {
+            volume: Some(control.state().volume),
+            muted: Some(control.state().muted),
             static_delay_ms: None,
             supported_commands: None,
         })
@@ -1199,15 +1182,10 @@ impl SendspinBridge {
         while self.pending_frames > self.max_pending_frames
             || self.pending_chunks.len() > MAX_PENDING_CHUNKS
         {
-            match self.pop_pending_front() {
-                Some(dropped) => {
-                    self.stale_drops += 1;
-                    if let Some(gc) = &self.gain_control {
-                        self.gain_ramp.advance(dropped.frames, gain_target(gc));
-                    }
-                }
-                None => break,
+            if self.pop_pending_front().is_none() {
+                break;
             }
+            self.stale_drops += 1;
         }
         if self.pending_chunks.len() > self.queued_high_water {
             self.queued_high_water = self.pending_chunks.len();
@@ -1314,9 +1292,6 @@ impl SendspinBridge {
             // Entirely stale: chunk_end behind read_pos
             if wrapsub(chunk_end, read_pos) <= 0 {
                 self.stale_drops += 1;
-                if let Some(gc) = &self.gain_control {
-                    self.gain_ramp.advance(chunk.frames, gain_target(gc));
-                }
                 debug!(
                     "dropped stale chunk: ts={}, target={}, read_pos={}",
                     chunk.timestamp_us, target, read_pos
@@ -1335,11 +1310,11 @@ impl SendspinBridge {
                     "trimming {} stale samples, writing {} at read_pos={}",
                     trim, remaining, read_pos
                 );
-                let mut chunk = self.pop_pending_front().unwrap();
+                let chunk = self.pop_pending_front().unwrap();
                 self.correction_state.last_frame = Some(std::array::from_fn(|ch| {
                     chunk.channel_samples[ch][chunk.frames - 1]
                 }));
-                self.write_trimmed_samples(&mut chunk.channel_samples, trim, remaining, read_pos);
+                self.write_samples_at(&chunk.channel_samples, trim, read_pos);
                 if wrapsub(chunk_end, self.write_pos) > 0 {
                     self.write_pos = chunk_end;
                 }
@@ -1399,7 +1374,7 @@ impl SendspinBridge {
             let mut chunk = self.pop_pending_front().unwrap();
             let (inserted, dropped) = self.correction_state.apply(&mut chunk.channel_samples);
             let corrected_frames = chunk.frames + inserted - dropped;
-            self.write_samples_at(&mut chunk.channel_samples, corrected_frames, target);
+            self.write_samples_at(&chunk.channel_samples, 0, target);
 
             let net_correction = inserted as isize - dropped as isize;
             if net_correction != 0 {
@@ -1431,8 +1406,8 @@ impl SendspinBridge {
         let read_pos = self.get_read_pos();
         // No scheduler anchor means no correction schedule can be active, so
         // sequential writes intentionally bypass CorrectionState.
-        while let Some(mut chunk) = self.pop_pending_front() {
-            self.write_samples_at(&mut chunk.channel_samples, chunk.frames, self.write_pos);
+        while let Some(chunk) = self.pop_pending_front() {
+            self.write_samples_at(&chunk.channel_samples, 0, self.write_pos);
             self.write_pos = self.write_pos.wrapping_add(chunk.frames);
             self.update_state_after_write(chunk.frames, read_pos);
         }
@@ -1472,34 +1447,12 @@ impl SendspinBridge {
 
     // ─── Ring buffer writes ─────────────────────────────────────────
 
-    fn write_samples_at(&mut self, channel_samples: &mut [Vec<Sample>], frames: usize, pos: usize) {
-        if let Some(gc) = &self.gain_control {
-            self.gain_ramp
-                .apply(channel_samples, frames, gain_target(gc));
-        }
+    // Keep scheduled PCM unscaled so a new command can reach audio already
+    // in the ring. A partial late chunk only skips its stale prefix.
+    fn write_samples_at(&mut self, channels: &[Vec<Sample>], trim: usize, pos: usize) {
         if let Some(inputs) = &mut self.rb_inputs {
-            for (ch, samples) in channel_samples.iter().enumerate() {
-                inputs[ch].write_from_at(pos, samples.iter().copied());
-            }
-        }
-    }
-
-    fn write_trimmed_samples(
-        &mut self,
-        channel_samples: &mut [Vec<Sample>],
-        trim: usize,
-        remaining: usize,
-        pos: usize,
-    ) {
-        if let Some(gc) = &self.gain_control {
-            let target = gain_target(gc);
-            self.gain_ramp.advance(trim, target);
-            self.gain_ramp
-                .apply_range(channel_samples, trim, remaining, target);
-        }
-        if let Some(inputs) = &mut self.rb_inputs {
-            for (ch, samples) in channel_samples.iter().enumerate() {
-                inputs[ch].write_from_at(pos, samples[trim..trim + remaining].iter().copied());
+            for (input, samples) in inputs.iter_mut().zip(channels) {
+                input.write_from_at(pos, samples[trim..].iter().copied());
             }
         }
     }
@@ -1918,10 +1871,7 @@ mod tests {
             None,
             false,
         );
-        let gain_control = GainControl::new(50, false);
-        let gain = gain_target(&gain_control);
-        bridge.gain_ramp = BridgeGainRamp::with_gain(gain);
-        bridge.gain_control = Some(gain_control);
+        bridge.volume.as_mut().unwrap().set(50, false);
         let anchor_us = 1_000_000;
         let anchor_pos = 10_000;
         let frames = 480;
@@ -1951,8 +1901,13 @@ mod tests {
         });
         let mut next = vec![vec![30_000], vec![40_000]];
         assert_eq!(bridge.correction_state.apply(&mut next), (1, 0));
-        bridge.gain_ramp.apply(&mut next, 2, gain);
-        assert_eq!(next[0][0], (10_000.0 * gain as f64) as Sample);
-        assert_eq!(next[1][0], (20_000.0 * gain as f64) as Sample);
+        assert_eq!(next[0][0], 10_000);
+        assert_eq!(next[1][0], 20_000);
+        let mut process = bridge.volume.as_ref().unwrap().processor();
+        for (channel, data) in next.iter_mut().enumerate() {
+            process(anchor_pos + frames, channel, data);
+        }
+        assert_eq!(next[0][0], 1_000);
+        assert_eq!(next[1][0], 2_000);
     }
 }

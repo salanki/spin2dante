@@ -119,7 +119,11 @@ The test starts the real binary, including Dante discovery and control
 listeners. CI runs it separately with network isolation. A synthetic
 usrvclock server and a Sendspin WebSocket peer exercise scheduled playback
 without a Dante subscription. The test checks 500 consecutive RTP packets,
-all 4,800 signed stereo frames in order and silence on both sides. Hardware
+all 4,800 signed stereo frames in order and silence on both sides. A second
+run enables bridge volume with 2,000 ms of send-ahead and queues one second
+of PCM. It sends volume, mute, unmute and restore commands without sending
+further audio. Each target must appear on both channels within 100 one-ms
+packets, including the 20 ms ramp and local scheduling jitter. Hardware
 clock lock, speaker output and multi-room sync require separate live tests.
 
 ## Audio Artifact Analyzer (`make test-analyzer`)
@@ -255,6 +259,11 @@ The deterministic test settings are:
 | `--drift-check-interval-ms` | `250` |
 | `--max-correction-samples-per-tick` | `12` |
 | Capture interval | `35 s` |
+
+The drift test enables bridge volume at unity. Its source waits for scheduled
+PCM to play before sending `stream/end`, which clears the ring. The validator
+excludes trailing idle silence recorded while waiting for final counters.
+Every gap inside the signal remains in the analysis.
 
 The correction-specific gate requires observed single-frame duplicates, no
 wrong-direction corrections, no multi-frame duplicate/drop/insertion event,
@@ -564,7 +573,12 @@ The test harness uses explicit `INFERNO_DEVICE_ID` values (not `PROCESS_ID`/`ALT
 
 ## Sync Verification Test (`docker-compose.sync-verify.yml`)
 
-The most authoritative measurement of cross-bridge DANTE output alignment. Routes 2 bridges to the **same** 4-channel i2pipe receiver: Bridge1's stereo pair on RX channels 01-02, Bridge2's on channels 03-04. Bridge2 starts 5 seconds after Bridge1 to validate sync across different join times. Comparing channel 01 vs channel 03 within the single capture file eliminates all capture-side timing artifacts (subscription timing differences, file-read races, separate receiver clocks).
+The test routes two bridges to one four-channel i2pipe receiver. The first
+uses bridge volume at 100% and feeds channels 1–2. The second starts five
+seconds later in passthrough mode and feeds channels 3–4. The test source
+pins Sendspin CLI 7.5.0 for the `client/hello` handshake used by sendspin-rs
+0.2. Rejecting silent captures prevents a failed handshake from passing the
+sample comparison.
 
 ### What it measures
 
@@ -631,28 +645,16 @@ The follower needs ~10-15s to sync with the master and start exporting overlays.
 
 ## Volume Control Test (`make test-volume`)
 
-Validates that `--volume-control=bridge` actually applies gain to captured audio. Uses a custom Sendspin test server that streams a constant-amplitude 1kHz sine tone, sends a `volume=50` command mid-stream, and continues streaming.
+After both Dante channels are subscribed, the test sends an eight-second
+1 kHz stereo tone, scheduled 400 ms ahead. Four seconds into sending, the
+server requests 50% volume. The validator locates the tone in inferno2pipe's
+interleaved native i32 capture and aligns it with the command time recorded
+by the server.
 
-### What it does
-
-- Custom test server sends 15s of audio at full volume, then a `server/command` with `volume=50`, then 25s more audio
-- Bridge runs with `--volume-control=bridge`
-- i2pipe captures the DANTE output
-- Validator measures RMS amplitude in early vs late capture windows
-
-### Pass criteria
-
-- Bridge logs confirm volume command was received
-- RMS amplitude in the post-command window is at least 6 dB lower than the pre-command window
-
-### Typical result
-
-```
-RMS before: 2163279.4
-RMS after:  1052936.6
-Reduction: 6.3 dB
-PASS: volume at 50% reduced amplitude by 6.3 dB
-```
+The bridge must log the command and both channels must fall by 20 ±1 dB.
+The validator compares the 100–200 ms windows before and after the command.
+The second window falls after the 20 ms ramp while the original full-volume
+audio is still buffered. Applying gain at ring write time would fail here.
 
 ### Note on the single-stream test
 

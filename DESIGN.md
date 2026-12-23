@@ -70,7 +70,7 @@ The bridge advertises a `buffer_capacity` via the Sendspin `PlayerV1Support` han
 
 The credit is configurable via `server_buffer_ms` (default **500 ms**; previously a fixed ~200 ms in code, though this section historically said ~500 ms). A larger credit lets the server run further ahead and absorb its own event-loop / writer stalls before it has to drop chunks (which it logs as `Late binary … skipping`). The advertised byte count is computed at 24-bit depth (the larger of the two depths offered), so a negotiated 16-bit stream gets proportionally *more* headroom, never less.
 
-**Trade-off with control latency (why the default is 500 ms, not larger).** `server_buffer_ms` also bounds how quickly volume/mute changes take effect: Music Assistant delivers control commands over the same Sendspin connection, *behind* the buffered audio, so the worst-case control lag is roughly `server_buffer_ms` (observed on a 21-zone deployment: 2000 ms → ~2.2 s mute lag; 500 ms → effectively instant, with zero late-binary skips at either value — the deepest send-ahead seen in practice was ~360 ms). The gain itself is applied bridge-side at drain (after the pending queue), so the buffer never pre-attenuates audio — the lag is purely the control message waiting behind queued audio in MA. 500 ms keeps controls snappy while still giving ~2.5× the old 200 ms of stall headroom. Raise it for more skip tolerance at the cost of slower volume response; lower it for the opposite.
+**Control latency.** Music Assistant's Sendspin writer checks control messages before queued audio on the same connection. A blocked writer or bytes already in flight can delay delivery. Once the command arrives, the bridge can change the gain on all unsent samples, regardless of `server_buffer_ms`.
 
 Because the scheduler writes a chunk to the ring only once its playout time is within one ring horizon, **and** the write/read realignment guard re-snaps whenever their distance exceeds the ring, the server's send-ahead lead must fit comfortably inside one ring — otherwise the front chunk is perpetually "too early," the ring underruns, and the bridge enters a snap/anchor thrash loop (which manifests as a fixed inter-bridge offset, breaking cross-bridge sync). The ring is therefore **sized from `buffer_ms` + `server_buffer_ms`** (≈ `2 × (buffer_ms + server_buffer_ms)`, rounded up to a power of 2, floored at ~341 ms — the anchor sits at `read + prebuffer` and chunks are placed up to the lead beyond that, so the ring must hold prebuffer + lead) rather than the credit being capped to a fixed ring. The lead lives across both the pending queue (bounded by `max_pending_frames` ≈ `2 × server_buffer_ms` + one ring) and the ring; neither can overflow, and the realignment guard never fires on a healthy lead. Ring memory scales with the credit (~0.5 MB/bridge at the 500 ms default; e.g. ~2 MB/bridge at 2000 ms), with no effect on latency — playout remains timestamp-driven.
 
@@ -258,26 +258,23 @@ This is an implementation choice, not a fundamental architectural limit. Support
 
 By default, the bridge advertises `supported_commands: []` and is a transparent passthrough — audio is delivered to DANTE exactly as the server sends it, with no gain processing.
 
-When `--volume-control=bridge` is enabled, the bridge advertises `supported_commands: ["volume", "mute"]` and applies software gain to the decoded PCM stream before writing to the DANTE ring buffer.
+With `--volume-control=bridge`, the player advertises `volume` and `mute`. The bridge installs a single PCM processor on Inferno's transmit thread.
 
 ### Bridge-Side Gain Architecture
 
+```text
+PCM → scheduler and drift correction → unscaled ring → gain → Dante / AES67 packet
+                                                        ↑
+Sendspin volume and mute → dB taper → atomic gain target
 ```
-decode_pcm() → PendingChunk queue → BridgeGainRamp.apply() → RBInput ring buffer → DANTE TX
-                                    ^^^^^^^^^^^^^^^^^^^^
-                                    gain stage (when enabled)
-```
 
-Components:
-- **`GainControl`** (from sendspin crate): Thread-safe atomic state for volume (0–100) and mute. The bridge uses it only for the raw volume/mute state (command plumbing, persistence, player-state reporting) — its `gain()` accessor (a `(volume/100)^1.5` curve) is deliberately not used.
-- **`volume_to_gain`** (in `src/gain.rs`): Maps volume/mute to the ramp's gain target with a linear-in-dB taper (`dB = 40 × (vol/100 − 1)`, 0.4 dB per 1% step, −40 dB anchor), exact unity at 100%, and a linear fade to true zero below the 10% knee. Chosen over sendspin's `^1.5` curve so loudness changes evenly across the whole 0–100 range instead of compressing into 0–50%.
-- **`BridgeGainRamp`** (in `src/gain.rs`): Per-frame gain ramping (20ms at 48kHz = 960 frames) adapted for per-channel `Vec<Sample>` (i32). Prevents clicks on volume changes. Uses f64 intermediate for sample multiplication to preserve 24-bit precision.
+`BridgeVolume` keeps the volume and mute state for persistence and player reports. The control task computes the linear gain once per command and publishes it atomically. The mapping is 0.4 dB per step above 10%, with a linear fade to silence below the knee. Mute preserves the volume setting.
 
-The gain is applied after scheduling (after the anchor/drift-correction layer decides where to place each chunk) and before the ring buffer write. Drift correction operates on timing/positions, not sample values, so gain is completely orthogonal.
+`TxGain` processes a scratch copy after the ring read and before packing. The source ring, its peak meter and drift correction operate on unscaled samples. Unity gain leaves every sample bit intact. At other levels, scaling uses an f64 intermediate. A new target ramps from the current gain over 960 frames (20 ms at 48 kHz), even if the previous ramp is still running.
 
-At 100% volume with mute off, the gain path is a true no-op: `ramp_frames_remaining == 0 && current_gain == 1.0` returns immediately without touching any samples. It adds no sample modification beyond any independently logged timing corrections.
+Inferno can read the same frame several times, once per channel and subscriber. The first read determines the gain for that frame. A fixed 2,048-entry history covers the maximum 960-frame transmit lag plus up to 256 frames of packet lookahead. This keeps overlapping 32-frame Dante and 48-frame AES67 packets consistent without changing their timestamps. The processor allocates no memory and takes no locks during transmission.
 
-The gain ramp state is reset on stream transitions (StreamStart, StreamEnd, StreamClear, reconnection) to avoid carrying stale ramp state into new audio.
+The gain follows the output sample clock across track changes. Dropping or trimming queued chunks cannot advance the ramp. On first transmission or after a clock discontinuity outside the history window, the processor starts at the latest target so an old level cannot leak through a mute.
 
 ## DANTE Subscriber State Reporting
 

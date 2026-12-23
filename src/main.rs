@@ -106,12 +106,8 @@ struct Args {
     /// before it drops chunks ("Late binary … skipping"). It is NOT a prebuffer
     /// or start delay — that is `--buffer-ms`. Default 500 ms.
     ///
-    /// Trade-off: this also bounds volume/mute control latency. Music Assistant
-    /// delivers control commands over the same connection, behind the buffered
-    /// audio, so the worst-case control lag is roughly this value. 500 ms keeps
-    /// controls feeling instant while still giving ~2.5x the old 200 ms of stall
-    /// headroom. Raise it for more skip tolerance (at the cost of slower volume
-    /// response); lower it for snappier control (at the cost of less headroom).
+    /// Bridge volume and mute apply at transmission, including to samples
+    /// already buffered. Increasing this value increases ring memory usage.
     #[arg(long, default_value_t = 500, value_parser = clap::value_parser!(u32).range(50..=20000))]
     server_buffer_ms: u32,
 
