@@ -1,5 +1,5 @@
 name: "spin2dante"
-version: "sha-4a7d7d9"
+version: "sha-3b84157"
 slug: spin2dante
 description: >-
   Bridge Sendspin audio to Dante receivers and enable native AES67 multicast per zone.
